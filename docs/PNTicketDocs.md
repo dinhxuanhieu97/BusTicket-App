@@ -162,6 +162,10 @@ Khách không bắt buộc tạo tài khoản. Email là tùy chọn; số đi�
 - MVP tạo yêu cầu hoàn, có người duyệt và bằng chứng thực hiện; chưa mặc định tự chuyển tiền ra ngân hàng.
 - Mỗi lần hoàn phải kiểm tra tổng tiền có thể hoàn, kể cả yêu cầu đang xử lý, để không hoàn vượt mức.
 - Thay đổi lịch, đổi xe hoặc hủy chuyến phải lập danh sách khách ảnh hưởng và theo dõi thông báo.
+- **Đã triển khai (F82):** nhân viên đổi chỗ/chuyến hoặc chỉnh tiền trong Dashboard. Ghế không đổi giữ giá đã chốt lúc đặt; tổng/cọc chỉnh tay được giữ hoặc báo khi bị tính lại.
+- **Số đã thu sau khi đổi vé rẻ hơn:** `bookings.paid_amount` giảm theo số phải hoàn, còn sổ `payments` giữ nguyên các giao dịch đã nhận. Phần chênh nằm ở khoản cần hoàn loại `ADJUST` (một đơn có thể có nhiều khoản). Đối soát: tổng `payments` của đơn = `paid_amount` + các khoản `ADJUST`/`CANCEL` của đơn.
+- **Hủy đơn đã có khoản điều chỉnh:** khoản `CANCEL` bằng `paid_amount` còn lại; các khoản `ADJUST` còn mở vẫn phải hoàn riêng và được trả kèm trong phản hồi hủy (`otherRefunds`).
+- **Giới hạn báo cáo theo tuyến:** doanh thu và tiền hoàn chia tuyến theo chỗ hiện tại của đơn (`booking_items`). Đơn đổi sang chuyến của tuyến khác thì số đã thu trước đó cũng tính cho tuyến mới, kể cả kỳ đã qua. Muốn giữ đúng tuyến lúc thu cần lưu tuyến trên từng giao dịch; chưa làm.
 
 ## 6. Thanh toán và đối soát
 

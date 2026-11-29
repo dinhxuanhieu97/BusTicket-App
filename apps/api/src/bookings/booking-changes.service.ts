@@ -191,7 +191,9 @@ export class BookingChangesService {
     }
 
     const key = this.checkKey(opts.idempotencyKey);
-    const requestHash = createHash('sha256').update(JSON.stringify({ code: upper, ...data })).digest('hex');
+    // Thứ tự chỗ trong `items` không mang nghĩa: sắp theo mã chỗ trước khi băm để gửi lại khác thứ tự vẫn khớp.
+    const hashed = data.items ? { ...data, items: [...data.items].sort((x, y) => x.seatCode.localeCompare(y.seatCode)) } : data;
+    const requestHash = createHash('sha256').update(JSON.stringify({ code: upper, ...hashed })).digest('hex');
     try {
       return await this.db.tx(async (c) => {
         // Hai lần gửi cùng khóa chạy song song: lần sau chờ lần đầu xong rồi trả lại kết quả cũ, không lập kế hoạch
@@ -270,7 +272,10 @@ export class BookingChangesService {
         unitPrice: i.unit_price, infantPrice: i.infant_price, lineTotal: i.line_total,
       }));
     const leg = items.filter((i) => i.trip_id === fromTripId);
-    if (!leg.length) throw new DomainError('VALIDATION_FAILED', 'Đơn không có chỗ trên chuyến cần đổi.', { field: 'fromTripId' });
+    if (!leg.length) {
+      // Màn hình gửi chặng đang thấy; chặng đó không còn nghĩa là đơn vừa bị đổi ở nơi khác.
+      throw new DomainError('CONFLICT', 'Đơn vừa được sửa ở nơi khác (không còn chỗ trên chuyến cần đổi), vui lòng tải lại.', { field: 'fromTripId' });
+    }
     const others = lines(items.filter((i) => i.trip_id !== fromTripId));
 
     const policy = { ...DEFAULT_POLICY, ...b.policy_snapshot } as OperatorPolicy;

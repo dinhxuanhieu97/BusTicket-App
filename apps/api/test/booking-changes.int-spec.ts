@@ -345,7 +345,7 @@ describe('change to another trip / date', () => {
     // Không gộp hai chặng vào một chuyến.
     expect((await change(code, { fromTripId: inbound.id, toTripId: seed.limoTrip.id, items: [{ seatCode: 'A5' }] }).expect(400)).body.error.details)
       .toMatchObject({ field: 'toTripId' });
-    expect((await change(code, { fromTripId: laterTrip.id, toTripId: seed.limoTrip.id }).expect(400)).body.error.details)
+    expect((await change(code, { fromTripId: laterTrip.id, toTripId: seed.limoTrip.id }).expect(409)).body.error.details)
       .toMatchObject({ field: 'fromTripId' });
   });
 
@@ -526,5 +526,25 @@ describe('prices and amounts kept from the booking (review F82)', () => {
     const r = await change(b.code, { totalAmount: b.totalAmount - 10_000, reason: 'Giảm giá' }, 'owner').expect(200);
     expect(r.body.booking.depositAmount).toBe(100_000);
     expect(r.body.warnings).toEqual([expect.stringMatching(/^Giữ cọc 100\.000đ; theo chính sách mới cọc sẽ là /)]);
+  });
+});
+
+describe('follow-ups from the F83 review (F84)', () => {
+  it('replays the same Idempotency-Key when the seats come in a different order', async () => {
+    const [x, y, z, w] = await freeSeats(seed.bedTrip.id, 4);
+    const b = await sell(seed.bedTrip.id, [x!, y!]);
+    const key = newKey();
+    const first = await change(b.code, { items: [{ seatCode: z! }, { seatCode: w! }] }, 'dispatcher', { key }).expect(200);
+    const again = await change(b.code, { items: [{ seatCode: w! }, { seatCode: z! }] }, 'dispatcher', { key }).expect(200);
+    expect(again.body).toEqual({ ...first.body, replayed: true });
+  });
+
+  it('answers CONFLICT when the leg on screen was already moved by someone else', async () => {
+    const [x] = await freeSeats(seed.bedTrip.id, 1);
+    const [y] = await freeSeats(laterTrip.id, 1);
+    const b = await sell(seed.bedTrip.id, [x!]);
+    await change(b.code, { toTripId: laterTrip.id, items: [{ seatCode: y! }] }).expect(200);
+    const stale = await change(b.code, { fromTripId: seed.bedTrip.id, items: [{ seatCode: x! }] }).expect(409);
+    expect(stale.body.error).toMatchObject({ code: 'CONFLICT', details: { field: 'fromTripId' } });
   });
 });

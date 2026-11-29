@@ -163,8 +163,9 @@ export class PassengerOpsService {
       const now = this.clock.now();
       if (b.status === 'CANCELLED') {
         // Gửi lại (mạng chập chờn) sau khi đã hủy: trả kết quả hiện có, không tạo khoản hoàn thứ hai.
-        const refund = await this.refundOf(c, b.id);
-        return { booking: { code: b.code, status: b.status, paidAmount: b.paid_amount }, refund, alreadyCancelled: true };
+        const refund = await this.refundOf(c, b.operator_id, b.id);
+        const otherRefunds = await this.openAdjustRefunds(c, b.operator_id, b.id);
+        return { booking: { code: b.code, status: b.status, paidAmount: b.paid_amount }, refund, otherRefunds, alreadyCancelled: true };
       }
       if (b.status === 'COMPLETED') throw new DomainError('CONFLICT', 'Chuyến của đơn đã hoàn tất, không hủy được.');
       const expired = b.status === 'EXPIRED' || (b.status === 'HOLDING' && (!b.release_at || b.release_at <= now));
@@ -189,8 +190,10 @@ export class PassengerOpsService {
            VALUES ($1, $2, $3, $4, $5, $6)`,
           [b.operator_id, b.id, b.paid_amount, data.reason, actor.id, now],
         );
-        refund = await this.refundOf(c, b.id);
+        refund = await this.refundOf(c, b.operator_id, b.id);
       }
+      // Khoản điều chỉnh (đổi chỗ/tiền) còn mở vẫn phải hoàn riêng; báo kèm để nhân viên không bỏ sót.
+      const otherRefunds = await this.openAdjustRefunds(c, b.operator_id, b.id);
       await this.outbox(c, b.operator_id, 'booking.cancelled', b.id, `booking.cancelled:${b.id}`, {
         bookingCode: b.code, by: 'STAFF', refundAmount: b.paid_amount, notifyCustomer: data.notifyCustomer,
       });
@@ -201,7 +204,7 @@ export class PassengerOpsService {
         },
         c,
       );
-      return { booking: { code: b.code, status: 'CANCELLED', paidAmount: b.paid_amount }, refund, alreadyCancelled: false };
+      return { booking: { code: b.code, status: 'CANCELLED', paidAmount: b.paid_amount }, refund, otherRefunds, alreadyCancelled: false };
     });
   }
 
@@ -245,8 +248,8 @@ export class PassengerOpsService {
         contact_name: data.contactName ?? b.contact_name,
         contact_phone: phone ?? b.contact_phone,
         passenger_note: data.note === undefined ? b.passenger_note : data.note || null,
-        pickup_stop: data.pickupStop === undefined ? b.pickup_stop : resolveStopOrCustom(b.stops, 'pickup', data.pickupStop),
-        dropoff_stop: data.dropoffStop === undefined ? b.dropoff_stop : resolveStopOrCustom(b.stops, 'dropoff', data.dropoffStop),
+        pickup_stop: data.pickupStop === undefined ? b.pickup_stop : keepSameStop(b.pickup_stop, resolveStopOrCustom(b.stops, 'pickup', data.pickupStop)),
+        dropoff_stop: data.dropoffStop === undefined ? b.dropoff_stop : keepSameStop(b.dropoff_stop, resolveStopOrCustom(b.stops, 'dropoff', data.dropoffStop)),
       };
       // jsonb trả khóa theo thứ tự riêng của PostgreSQL: so điểm đón/trả theo từng trường, không so chuỗi JSON.
       const same = (a: string | StopPoint | null, z: string | StopPoint | null) =>
@@ -295,10 +298,20 @@ export class PassengerOpsService {
     if (!isUuid(operatorId)) throw notFound('nhà xe');
     const { rows } = await this.db.query<RefundRow>(
       `${REFUND_SELECT} WHERE r.operator_id = $1 ${status === 'OPEN' ? "AND r.status = 'OPEN'" : ''}
-       ORDER BY (r.status = 'OPEN') DESC, r.created_at DESC LIMIT 200`,
+       ORDER BY (r.status = 'OPEN') DESC, r.created_at DESC LIMIT ${REFUND_LIST_LIMIT}`,
       [operatorId],
     );
-    return { refunds: rows.map(refundView) };
+    // Danh sách chỉ trả tối đa REFUND_LIST_LIMIT dòng; `total` cho màn hình biết còn khoản không hiện.
+    const total =
+      rows.length < REFUND_LIST_LIMIT
+        ? rows.length
+        : (
+            await this.db.query<{ n: number }>(
+              `SELECT count(*)::int AS n FROM refund_obligations r WHERE r.operator_id = $1 ${status === 'OPEN' ? "AND r.status = 'OPEN'" : ''}`,
+              [operatorId],
+            )
+          ).rows[0]!.n;
+    return { refunds: rows.map(refundView), total };
   }
 
   async resolveRefund(actor: AuthUser, operatorId: string, refundId: string, input: unknown) {
@@ -312,7 +325,7 @@ export class PassengerOpsService {
       const r = rows[0];
       if (!r) throw notFound('khoản cần hoàn');
       if (r.status !== 'OPEN') {
-        if (r.status === data.status) return { refund: await this.refundById(c, r.id), replayed: true };
+        if (r.status === data.status) return { refund: await this.refundById(c, operatorId, r.id), replayed: true };
         throw new DomainError('CONFLICT', 'Khoản này đã được xử lý.');
       }
       const now = this.clock.now();
@@ -327,18 +340,31 @@ export class PassengerOpsService {
         },
         c,
       );
-      return { refund: await this.refundById(c, r.id), replayed: false };
+      return { refund: await this.refundById(c, operatorId, r.id), replayed: false };
     });
   }
 
   /** Khoản cần hoàn do hủy đơn (mỗi đơn tối đa một; khoản điều chỉnh khi đổi chỗ/tiền là loại ADJUST). */
-  private async refundOf(q: Queryable, bookingId: string) {
-    const { rows } = await q.query<RefundRow>(`${REFUND_SELECT} WHERE r.booking_id = $1 AND r.kind = 'CANCEL'`, [bookingId]);
+  private async refundOf(q: Queryable, operatorId: string, bookingId: string) {
+    const { rows } = await q.query<RefundRow>(
+      `${REFUND_SELECT} WHERE r.operator_id = $1 AND r.booking_id = $2 AND r.kind = 'CANCEL'`,
+      [operatorId, bookingId],
+    );
     return rows[0] ? refundView(rows[0]) : null;
   }
 
-  private async refundById(q: Queryable, refundId: string) {
-    const { rows } = await q.query<RefundRow>(`${REFUND_SELECT} WHERE r.id = $1`, [refundId]);
+  /** Khoản điều chỉnh (ADJUST) còn mở của đơn, cũ trước. */
+  private async openAdjustRefunds(q: Queryable, operatorId: string, bookingId: string) {
+    const { rows } = await q.query<RefundRow>(
+      `${REFUND_SELECT} WHERE r.operator_id = $1 AND r.booking_id = $2 AND r.kind = 'ADJUST' AND r.status = 'OPEN'
+       ORDER BY r.created_at`,
+      [operatorId, bookingId],
+    );
+    return rows.map(refundView);
+  }
+
+  private async refundById(q: Queryable, operatorId: string, refundId: string) {
+    const { rows } = await q.query<RefundRow>(`${REFUND_SELECT} WHERE r.operator_id = $1 AND r.id = $2`, [operatorId, refundId]);
     return refundView(rows[0]!);
   }
 
@@ -698,6 +724,17 @@ function refundView(r: RefundRow) {
     // Kế toán cần liên hệ khách để hoàn tiền; khách đã xóa thông tin thì không còn SĐT.
     contactName: r.contact_name, contactPhone: r.contact_erased_at ? '' : r.contact_phone, contactErased: r.contact_erased_at !== null,
   };
+}
+
+/** Danh sách khoản cần hoàn trả tối đa bao nhiêu dòng. */
+export const REFUND_LIST_LIMIT = 200;
+
+/**
+ * Tuyến không có danh sách điểm thì điểm đón/trả là chữ tự nhập, không có giờ. Gửi lại đúng tên đang lưu
+ * (vd. màn hình gửi cả form) thì giữ nguyên điểm cũ, không làm mất giờ đã có từ trước.
+ */
+export function keepSameStop(old: StopPoint | null, next: StopPoint | null): StopPoint | null {
+  return old && next && !next.time && next.name === old.name ? old : next;
 }
 
 const vnd = (n: number) => `${n.toLocaleString('vi-VN')}đ`;
