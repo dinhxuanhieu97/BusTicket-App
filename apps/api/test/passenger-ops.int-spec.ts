@@ -408,3 +408,51 @@ describe('re-import boarding + cash collected on board (B2)', () => {
     expect(bad.body.issues[0].message).toMatch(/chưa được xác nhận/);
   });
 });
+
+describe('follow-ups from the F83 review (F84)', () => {
+  const adjust = async (code: string, amount: number, createdAt = new Date()) => {
+    const row = await bookingRow(code);
+    await s.db.query(
+      `INSERT INTO refund_obligations (operator_id, booking_id, kind, amount, reason, created_by, created_at)
+       VALUES ($1, $2, 'ADJUST', $3, 'Đổi sang chỗ rẻ hơn', $4, $5)`,
+      [seed.op.id, row.id, amount, userIds.accountant, createdAt],
+    );
+  };
+
+  it('lists the open ADJUST refunds together with the cancel refund', async () => {
+    const b = await sell(seed.bedTrip.id, { paid: 120_000 });
+    await adjust(b.code, 20_000);
+    const r = await http().post(`${opBase()}/bookings/${b.code}/cancel`).set(bearer('dispatcher'))
+      .send({ reason: 'Khách đổi ý' }).expect(200);
+    expect(r.body.refund).toMatchObject({ kind: 'CANCEL', amount: 120_000 });
+    expect(r.body.otherRefunds).toEqual([expect.objectContaining({ kind: 'ADJUST', amount: 20_000, status: 'OPEN' })]);
+    const again = await http().post(`${opBase()}/bookings/${b.code}/cancel`).set(bearer('dispatcher'))
+      .send({ reason: 'Khách đổi ý' }).expect(200);
+    expect(again.body).toMatchObject({ alreadyCancelled: true, otherRefunds: [expect.objectContaining({ amount: 20_000 })] });
+  });
+
+  it('reports the total when the refund list is cut at 200 rows', async () => {
+    const b = await sell(seed.bedTrip.id, { paid: 10_000 });
+    const old = new Date('2020-01-01T00:00:00Z');
+    const row = await bookingRow(b.code);
+    await s.db.query(
+      `INSERT INTO refund_obligations (operator_id, booking_id, kind, amount, reason, created_by, created_at)
+       SELECT $1, $2, 'ADJUST', 1000, 'Kiểm thử giới hạn', $3, $4 FROM generate_series(1, 205)`,
+      [seed.op.id, row.id, userIds.accountant, old],
+    );
+    try {
+      const { rows } = await s.db.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM refund_obligations WHERE operator_id = $1 AND status = 'OPEN'`, [seed.op.id],
+      );
+      const list = await http().get(`${opBase()}/refunds`).set(bearer('accountant')).expect(200);
+      expect(list.body.refunds).toHaveLength(200);
+      expect(list.body.total).toBe(rows[0]!.n);
+      expect(list.body.total).toBeGreaterThan(200);
+    } finally {
+      await s.db.query(`DELETE FROM refund_obligations WHERE booking_id = $1 AND reason = 'Kiểm thử giới hạn'`, [row.id]);
+    }
+    const small = await http().get(`${opBase()}/refunds`).set(bearer('accountant')).expect(200);
+    expect(small.body.total).toBe(small.body.refunds.length);
+  });
+});
+
