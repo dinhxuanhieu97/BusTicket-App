@@ -243,7 +243,7 @@ Một VPS chạy cả bốn thành phần bằng `docker-compose.prod.yml`. Kế
 | `caddy` | `caddy:2-alpine` | 80, 443 (TCP + UDP) — HTTPS tự động | 256 MB |
 | `api` | build từ `apps/api/Dockerfile`; chạy `migrate-runner.js` rồi `main.js` | không (mạng Docker) | 512 MB |
 | `dashboard` | build từ `Dockerfile` của repo `BusTicket-DashboardAdmin` (Next.js standalone) | không | 512 MB |
-| `db` | `postgres:${POSTGRES_VERSION:-17}-alpine`, volume `pgdata` | không; mạng `backend` nội bộ, dashboard không chạm được | 768 MB |
+| `db` | `postgres:${POSTGRES_VERSION:-18}-alpine`, volume `pgdata` | không; mạng `backend` nội bộ, dashboard không chạm được | 768 MB |
 
 - Dashboard chỉ chấp nhận API qua `https`. Compose gắn tên `API_DOMAIN` làm alias của container `caddy` trong mạng Docker,
   nên dashboard gọi `https://API_DOMAIN` đi nội bộ tới Caddy, vẫn với chứng chỉ thật.
@@ -287,7 +287,7 @@ nano .env.production
 - `BOOKING_TOKEN_SECRET`, `AUTH_TOKEN_SECRET`: chép đúng giá trị trên Railway (đổi thì link vé cũ hỏng, mọi người bị
   đăng xuất và phải nhập lại mật khẩu email trong Dashboard).
 - `PNTICKET_LOGIN_PROXY_KEY`, `DB_PASSWORD`: sinh mới (`openssl rand -hex 32`, `openssl rand -hex 24`).
-- `POSTGRES_VERSION`: không thấp hơn phiên bản lớn của DB nguồn (Railway), vì `pg_restore` không nạp được dump của
+- `POSTGRES_VERSION`: không thấp hơn phiên bản lớn của DB nguồn (Railway đang chạy 18, mặc định 18), vì `pg_restore` không nạp được dump của
   bản mới hơn vào bản cũ hơn. Chỉ đổi được trước lần khởi động đầu tiên (sau đó phải dump/restore).
 - Staging: đặt `STAFF_ALERT_INTERVAL_MS=0` để dữ liệu chép từ production không gửi lại email báo nhà xe.
 

@@ -19,9 +19,11 @@ x-logging: &logging
 
 services:
   db:
-    # Phải cùng phiên bản lớn (hoặc mới hơn) với nơi lấy dữ liệu dump. Đổi phiên bản lớn sau khi
-    # volume đã khởi tạo thì phải dump/restore, không chỉ đổi biến.
-    image: postgres:${POSTGRES_VERSION:-17}-alpine
+    # Phải cùng phiên bản lớn (hoặc mới hơn) với nơi lấy dữ liệu dump: Railway đang chạy PostgreSQL 18
+    # (kiểm 05/12/2026). Đổi phiên bản lớn sau khi volume đã khởi tạo thì phải dump/restore.
+    # Từ ảnh 18, dữ liệu nằm trong thư mục con theo phiên bản (PGDATA=/var/lib/postgresql/18/docker), nên volume
+    # gắn vào /var/lib/postgresql chứ không phải .../data.
+    image: postgres:${POSTGRES_VERSION:-18}-alpine
     restart: unless-stopped
     environment:
       POSTGRES_USER: pnticket
@@ -42,7 +44,7 @@ services:
       - max_connections=50
     shm_size: 128m
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - pgdata:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U pnticket -d pnticket"]
       interval: 10s
