@@ -1,68 +1,169 @@
-# docker-compose.prod.yml — Chạy stack production tại local hoặc VPS
-# Khởi động: docker compose -f docker-compose.prod.yml --env-file .env.production up -d
-version: "3.9"
+# docker-compose.prod.yml — stack production trên một VPS: db + api + dashboard + caddy.
+#
+# Yêu cầu: clone repo Dashboard (BusTicket-DashboardAdmin) cạnh repo này, ví dụ
+#   ~/pnticket/BusTicket-App          (repo này)
+#   ~/pnticket/BusTicket-DashboardAdmin
+# Khởi động (đứng ở thư mục repo này):
+#   docker compose -f docker-compose.prod.yml --env-file .env.production up -d --build
+# Mẫu biến: .env.production.example. Hướng dẫn: DEPLOY.md (Phương án B).
+#
+# Chỉ Caddy mở cổng ra ngoài (80/443). db, api, dashboard chỉ nghe trong mạng Docker.
+
+name: pnticket
+
+x-logging: &logging
+  driver: local
+  options:
+    max-size: "10m"
+    max-file: "5"
 
 services:
   db:
-    image: postgres:16-alpine
+    # Phải cùng phiên bản lớn (hoặc mới hơn) với nơi lấy dữ liệu dump. Đổi phiên bản lớn sau khi
+    # volume đã khởi tạo thì phải dump/restore, không chỉ đổi biến.
+    image: postgres:${POSTGRES_VERSION:-17}-alpine
     restart: unless-stopped
     environment:
       POSTGRES_USER: pnticket
-      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Thiếu DB_PASSWORD}
       POSTGRES_DB: pnticket
+    # Cấu hình nhỏ cho VPS 3 GB RAM.
+    command:
+      - postgres
+      - -c
+      - shared_buffers=128MB
+      - -c
+      - effective_cache_size=384MB
+      - -c
+      - work_mem=4MB
+      - -c
+      - maintenance_work_mem=64MB
+      - -c
+      - max_connections=50
+    shm_size: 128m
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U pnticket -d pnticket"]
       interval: 10s
-      retries: 5
+      timeout: 5s
+      retries: 6
+    mem_limit: 768m
+    networks: [backend]
+    logging: *logging
 
   api:
     build:
       context: .
       dockerfile: apps/api/Dockerfile
+    image: pnticket-api:local
     restart: unless-stopped
     depends_on:
       db:
         condition: service_healthy
+    # CMD của ảnh: chạy apps/api/dist/db/migrate-runner.js rồi mới khởi động API.
     environment:
-      PORT: 3000
+      NODE_ENV: production
+      PORT: "3000"
+      NODE_OPTIONS: --max-old-space-size=320
       DATABASE_URL: postgres://pnticket:${DB_PASSWORD}@db:5432/pnticket
-      BOOKING_TOKEN_SECRET: ${BOOKING_TOKEN_SECRET}
-      AUTH_TOKEN_SECRET: ${AUTH_TOKEN_SECRET}
-      CORS_ORIGINS: ${CORS_ORIGINS:-}
-      TRUST_PROXY: ${TRUST_PROXY:-}
-      SEPAY_API_TOKEN: ${SEPAY_API_TOKEN:-}
+      BOOKING_TOKEN_SECRET: ${BOOKING_TOKEN_SECRET:?Thiếu BOOKING_TOKEN_SECRET}
+      AUTH_TOKEN_SECRET: ${AUTH_TOKEN_SECRET:?Thiếu AUTH_TOKEN_SECRET}
+      PNTICKET_LOGIN_PROXY_KEY: ${PNTICKET_LOGIN_PROXY_KEY:?Thiếu PNTICKET_LOGIN_PROXY_KEY}
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://miniapp.zalo.me,https://h5.zdn.vn}
+      # Một tầng proxy (Caddy).
+      TRUST_PROXY: "1"
       ZALO_APP_SECRET_KEYS: ${ZALO_APP_SECRET_KEYS:-}
-    ports:
-      # Không expose ra ngoài khi dùng Caddy — dùng internal network
-      - "${API_PORT:-3000}:3000"
-    # Chạy migration trước khi khởi động (idempotent)
-    entrypoint: >
-      sh -c "node -e \"
-        const { Db, DbConfig } = require('./apps/api/dist/db/db');
-        const { migrate } = require('./apps/api/dist/db/migrate');
-        const url = process.env.DATABASE_URL;
-        const db = new Db(new DbConfig(url));
-        migrate(db.pool).then(() => { console.log('Migration done'); db.close(); }).catch(e => { console.error(e); process.exit(1); });
-      \" && node apps/api/dist/main.js"
+      DASHBOARD_URL: ${DASHBOARD_URL:-https://${DASHBOARD_DOMAIN}}
+      AUTH_REQUIRE_MFA: ${AUTH_REQUIRE_MFA:-false}
+      # Không truyền chuỗi rỗng: API đọc Number("") = 0 nghĩa là TẮT tác vụ, nên luôn có mặc định.
+      AUTH_ACCESS_TTL_SECONDS: ${AUTH_ACCESS_TTL_SECONDS:-900}
+      TRIP_SCHEDULE_INTERVAL_MS: ${TRIP_SCHEDULE_INTERVAL_MS:-60000}
+      HOLD_SWEEP_INTERVAL_MS: ${HOLD_SWEEP_INTERVAL_MS:-60000}
+      STAFF_ALERT_INTERVAL_MS: ${STAFF_ALERT_INTERVAL_MS:-30000}
+    healthcheck:
+      # Mã nhà xe không tồn tại → 404 vẫn tính là sống; DB lỗi → 5xx → unhealthy.
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/api/v1/operators/__health/open-routes').then(r=>process.exit(r.status<500?0:1),()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
+    mem_limit: 512m
+    networks: [backend, edge]
+    logging: *logging
 
-  # Caddy: reverse proxy + HTTPS tự động (Let's Encrypt)
-  # Bỏ comment để dùng khi có domain thật
-  # caddy:
-  #   image: caddy:2-alpine
-  #   restart: unless-stopped
-  #   ports:
-  #     - "80:80"
-  #     - "443:443"
-  #   volumes:
-  #     - ./Caddyfile:/etc/caddy/Caddyfile:ro
-  #     - caddy_data:/data
-  #     - caddy_config:/config
-  #   depends_on:
-  #     - api
+  dashboard:
+    build:
+      context: ${DASHBOARD_DIR:-../BusTicket-DashboardAdmin}
+    image: pnticket-dashboard:local
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: "3002"
+      HOSTNAME: 0.0.0.0
+      NODE_OPTIONS: --max-old-space-size=320
+      # Dashboard chỉ chấp nhận API https. Tên API_DOMAIN được trỏ vào container caddy trong mạng
+      # Docker (alias ở dưới), nên request đi nội bộ nhưng vẫn qua TLS hợp lệ.
+      PNTICKET_API_URL: https://${API_DOMAIN:?Thiếu API_DOMAIN}
+      APP_ORIGIN: https://${DASHBOARD_DOMAIN:?Thiếu DASHBOARD_DOMAIN}
+      PNTICKET_TRIP_WRITE_OPERATOR_ID: ${PNTICKET_TRIP_WRITE_OPERATOR_ID:-}
+      # Caddy ghi đè header này bằng IP thật của người dùng (xem Caddyfile).
+      PNTICKET_TRUSTED_CLIENT_IP_HEADER: x-pnticket-client-ip
+      PNTICKET_LOGIN_PROXY_KEY: ${PNTICKET_LOGIN_PROXY_KEY}
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3002/login').then(r=>process.exit(r.status<500?0:1),()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    mem_limit: 512m
+    networks: [edge]
+    logging: *logging
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - api
+      - dashboard
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      ACME_EMAIL: ${ACME_EMAIL:?Thiếu ACME_EMAIL}
+      # Danh sách tên (cách nhau bằng dấu phẩy) Caddy phục vụ và xin chứng chỉ.
+      API_HOSTS: ${API_HOSTS:?Thiếu API_HOSTS}
+      DASHBOARD_HOSTS: ${DASHBOARD_HOSTS:?Thiếu DASHBOARD_HOSTS}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    mem_limit: 256m
+    networks:
+      edge:
+        aliases:
+          - ${API_DOMAIN}
+    logging: *logging
+
+networks:
+  # db chỉ nằm trong backend; dashboard không chạm được DB.
+  backend:
+    internal: true
+  edge:
 
 volumes:
   pgdata:
-  # caddy_data:
-  # caddy_config:
+  caddy_data:
+  caddy_config:
