@@ -3,6 +3,7 @@ import { NestFactory } from '@nestjs/core';
 import { parseTrustProxy } from './abuse/client-ip';
 import { parseZaloSecretKeys } from './abuse/zalo-phone';
 import { AppModule } from './app.module';
+import { intEnv } from './common/env';
 import { HttpErrorFilter } from './common/http-error.filter';
 
 function requiredEnv(name: string): string {
@@ -33,13 +34,14 @@ async function bootstrap(): Promise<void> {
       bookingTokenSecret: requiredEnv('BOOKING_TOKEN_SECRET'),
       authTokenSecret: requiredEnv('AUTH_TOKEN_SECRET'),
       zaloSecretKeys: parseZaloSecretKeys(process.env.ZALO_APP_SECRET_KEYS),
-      // Dọn đơn giữ chỗ quá hạn mỗi phút (đặt 0 để tắt).
-      scheduleIntervalMs: Number(process.env.TRIP_SCHEDULE_INTERVAL_MS ?? 60000),
-      holdSweepIntervalMs: Number(process.env.HOLD_SWEEP_INTERVAL_MS ?? 60_000),
-      staffAlertIntervalMs: Number(process.env.STAFF_ALERT_INTERVAL_MS ?? 30_000),
+      // Tác vụ nền (ms; đặt 0 để tắt): tạo chuyến theo lịch, dọn đơn giữ chỗ quá hạn, email báo nhà xe.
+      // Biến để trống dùng mặc định (không còn bị hiểu thành 0 = tắt).
+      scheduleIntervalMs: intEnv('TRIP_SCHEDULE_INTERVAL_MS', process.env.TRIP_SCHEDULE_INTERVAL_MS, { default: 60_000, min: 0 }),
+      holdSweepIntervalMs: intEnv('HOLD_SWEEP_INTERVAL_MS', process.env.HOLD_SWEEP_INTERVAL_MS, { default: 60_000, min: 0 }),
+      staffAlertIntervalMs: intEnv('STAFF_ALERT_INTERVAL_MS', process.env.STAFF_ALERT_INTERVAL_MS, { default: 30_000, min: 0 }),
       dashboardUrl: process.env.DASHBOARD_URL,
       // Access token quản trị ngắn hạn (mặc định 15 phút); dashboard tự đổi refresh token lấy token mới.
-      authAccessTtlSeconds: Number(process.env.AUTH_ACCESS_TTL_SECONDS ?? 900),
+      authAccessTtlSeconds: intEnv('AUTH_ACCESS_TTL_SECONDS', process.env.AUTH_ACCESS_TTL_SECONDS, { default: 900, min: 1 }),
       authRequireMfa: process.env.AUTH_REQUIRE_MFA === 'true',
     }),
   );
@@ -62,7 +64,7 @@ async function bootstrap(): Promise<void> {
   const trustProxy = parseTrustProxy(process.env.TRUST_PROXY);
   if (trustProxy !== undefined) app.getHttpAdapter().getInstance().set('trust proxy', trustProxy);
   app.enableShutdownHooks();
-  await app.listen(Number(process.env.PORT ?? 3000));
+  await app.listen(intEnv('PORT', process.env.PORT, { default: 3000, min: 0 }));
 }
 
 void bootstrap();
