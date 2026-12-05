@@ -78,7 +78,7 @@ services:
       ZALO_APP_SECRET_KEYS: ${ZALO_APP_SECRET_KEYS:-}
       DASHBOARD_URL: ${DASHBOARD_URL:-https://${DASHBOARD_DOMAIN}}
       AUTH_REQUIRE_MFA: ${AUTH_REQUIRE_MFA:-false}
-      # Không truyền chuỗi rỗng: API đọc Number("") = 0 nghĩa là TẮT tác vụ, nên luôn có mặc định.
+      # Mặc định trùng với mặc định trong API; đặt 0 để tắt một tác vụ nền.
       AUTH_ACCESS_TTL_SECONDS: ${AUTH_ACCESS_TTL_SECONDS:-900}
       TRIP_SCHEDULE_INTERVAL_MS: ${TRIP_SCHEDULE_INTERVAL_MS:-60000}
       HOLD_SWEEP_INTERVAL_MS: ${HOLD_SWEEP_INTERVAL_MS:-60000}
