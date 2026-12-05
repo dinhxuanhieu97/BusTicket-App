@@ -1,19 +1,39 @@
-# Caddyfile — Caddy reverse proxy + HTTPS tự động
-# Thay api.yourdomain.vn bằng domain thật của bạn
+# Caddyfile — reverse proxy + HTTPS tự động (Let's Encrypt) cho docker-compose.prod.yml.
+#
+# Tên miền lấy từ biến môi trường (đặt trong .env.production), mỗi biến là danh sách cách nhau bằng dấu phẩy:
+#   API_HOSTS        vd. "api-staging.dienmaykimbien.com.vn"  (staging)
+#                    hoặc "api.dienmaykimbien.com.vn, api-staging.dienmaykimbien.com.vn" (sau cutover)
+#   DASHBOARD_HOSTS  tương tự với dashboard / dashboard-staging
+# Chỉ đưa vào danh sách những tên đã trỏ DNS về VPS: tên còn trỏ nơi khác (Railway) sẽ xin chứng chỉ thất bại
+# lặp lại và có thể chạm giới hạn của Let's Encrypt.
 
-api.yourdomain.vn {
-    reverse_proxy api:3000
-    # Caddy tự cấp + gia hạn chứng chỉ Let's Encrypt
-    tls {
-        protocols tls1.2 tls1.3
-    }
-    # Nén gzip/zstd tự động
-    encode gzip zstd
-    # Header bảo mật
-    header {
-        Strict-Transport-Security "max-age=31536000; includeSubDomains"
-        X-Content-Type-Options nosniff
-        X-Frame-Options DENY
-        -Server
-    }
+{
+	email {$ACME_EMAIL}
+}
+
+(security_headers) {
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+		-X-Powered-By
+	}
+}
+
+{$API_HOSTS} {
+	encode zstd gzip
+	import security_headers
+	reverse_proxy api:3000
+}
+
+{$DASHBOARD_HOSTS} {
+	encode zstd gzip
+	import security_headers
+	reverse_proxy dashboard:3002 {
+		# Ghi đè (không nối thêm) bằng IP kết nối thật, nên người dùng không giả được IP để né giới hạn
+		# đăng nhập. Dashboard đọc header này qua PNTICKET_TRUSTED_CLIENT_IP_HEADER.
+		header_up X-Pnticket-Client-Ip {remote_host}
+	}
 }

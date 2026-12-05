@@ -1,13 +1,13 @@
 # Hướng dẫn triển khai PNTicket
 
-Hiện trạng production (08/11/2026):
+Hiện trạng production (05/12/2026; đang chuyển sang VPS, xem Phương án B):
 
 | Thành phần | Ở đâu |
 |---|---|
 | API (NestJS) | Railway, project `mindful-respect`, service `PhongNhungTicket`, domain `https://api.dienmaykimbien.com.vn` |
 | Database | Railway, service `Postgres` (cùng project) |
 | Mini App khách | Zalo Mini App "Đặt vé xe Hoài Ân", App ID `2835786331064843363` |
-| Admin Dashboard | (sắp làm) shared hosting, `admin.dienmaykimbien.com.vn` |
+| Admin Dashboard | Next.js (có BFF phía máy chủ), repo `BusTicket-DashboardAdmin`, chạy trên Railway, domain `https://dashboard.dienmaykimbien.com.vn` |
 
 ---
 
@@ -49,7 +49,7 @@ PORT="3000"
 - `DATABASE_URL` phải là **tham chiếu** `${{Postgres.DATABASE_URL}}` (đúng tên service `Postgres`), **không dán cứng**
   URL — dán cứng URL của một DB đã xóa sẽ lỗi `getaddrinfo ENOTFOUND postgres.railway.internal`.
 - Bấm **Update Variables** → kiểm tra hiện đủ **6 Service Variables** → bấm **Deploy**.
-- Khi có Admin Dashboard: thêm `,https://admin.dienmaykimbien.com.vn` vào cuối `CORS_ORIGINS`.
+- Admin Dashboard gọi API từ máy chủ của nó (BFF), không gọi từ trình duyệt, nên **không** cần thêm vào `CORS_ORIGINS`.
 - Nút "Dùng tên và số điện thoại Zalo" ở trang đặt vé cần thêm biến
   `ZALO_APP_SECRET_KEYS="PN=<Secret Key của Mini App>"` (mỗi nhà xe một Mini App: `PN=...,ABC=...`).
   Secret Key lấy ở https://developers.zalo.me → **Quản lý ứng dụng** → chọn Zalo App gắn với Mini App → **Khóa bí mật của ứng dụng**. Không đặt biến này thì
@@ -68,7 +68,7 @@ PORT="3000"
    - Type `CNAME` · Name `api` · Value `<target Railway đưa>` · TTL 3600
 4. Đợi 5–30 phút; Railway tự cấp HTTPS (dấu tích xanh cạnh domain).
 
-Gói Trial chỉ gắn được **1 custom domain** — Admin Dashboard nên đặt trên shared hosting (xem Bước 8).
+Admin Dashboard là service Railway riêng, gắn domain `dashboard.dienmaykimbien.com.vn` (xem Bước 8).
 
 ### Bước 5 — Khởi tạo dữ liệu (seed + tài khoản admin)
 
@@ -174,11 +174,16 @@ Cảnh báo `NODE_TLS_REJECT_UNAUTHORIZED` khi chạy `zmp` là do chính zmp-cl
 **Lên bản chính thức (Production):** cần Zalo duyệt. Trước khi nộp: hủy chuyến demo, cấu hình SePay (Bước 9),
 kiểm tra tên nhà xe, banner Mini App (1920×1080).
 
-### Bước 8 — Admin Dashboard (shared hosting)
+### Bước 8 — Admin Dashboard (Next.js trên Railway)
 
-- Build giao diện ra file tĩnh, upload lên `admin.dienmaykimbien.com.vn` (thư mục web của subdomain trên shared hosting).
-- Dashboard gọi `https://api.dienmaykimbien.com.vn/api/v1/admin/...` và `/api/v1/auth/...`.
-- Thêm `https://admin.dienmaykimbien.com.vn` vào `CORS_ORIGINS` của service API (Bước 3) rồi Deploy.
+- Dashboard là ứng dụng Next.js có phần máy chủ (BFF): trình duyệt chỉ nói chuyện với dashboard; dashboard giữ phiên
+  đăng nhập trong cookie và tự gọi API. **Không** build ra file tĩnh, không đặt trên shared hosting.
+- Repo `BusTicket-DashboardAdmin`, service Railway riêng, domain `https://dashboard.dienmaykimbien.com.vn`.
+- Biến (chỉ phía máy chủ, không dùng tiền tố `NEXT_PUBLIC_`): `PNTICKET_API_URL=https://api.dienmaykimbien.com.vn`,
+  `APP_ORIGIN=https://dashboard.dienmaykimbien.com.vn`, tùy chọn `PNTICKET_TRIP_WRITE_OPERATOR_ID`; xem `.env.example`
+  của repo dashboard. Khi bật `PNTICKET_TRUSTED_CLIENT_IP_HEADER` thì đặt cùng `PNTICKET_LOGIN_PROXY_KEY` cho cả
+  dashboard và API.
+- API đặt `DASHBOARD_URL=https://dashboard.dienmaykimbien.com.vn` để email báo nhà xe có link mở đơn.
 
 ### Bước 9 — Cấu hình webhook SePay
 
@@ -229,30 +234,108 @@ Trong [SePay](https://my.sepay.vn) → Tài khoản ngân hàng → Webhook:
 
 ---
 
-## Phương án B — VPS với Docker (khi muốn toàn quyền kiểm soát)
+## Phương án B — VPS với Docker Compose
 
-Cần VPS Linux với quyền root (DigitalOcean $6/tháng, Vultr, v.v.).
+Một VPS chạy cả bốn thành phần bằng `docker-compose.prod.yml`. Kế hoạch chuyển từ Railway từng giai đoạn: `ke-hoach-chuyen-vps.md` ở thư mục workspace.
 
-### Cài Docker
+| Service | Ảnh | Mở ra ngoài | Giới hạn RAM |
+|---|---|---|---|
+| `caddy` | `caddy:2-alpine` | 80, 443 (TCP + UDP) — HTTPS tự động | 256 MB |
+| `api` | build từ `apps/api/Dockerfile`; chạy `migrate-runner.js` rồi `main.js` | không (mạng Docker) | 512 MB |
+| `dashboard` | build từ `Dockerfile` của repo `BusTicket-DashboardAdmin` (Next.js standalone) | không | 512 MB |
+| `db` | `postgres:${POSTGRES_VERSION:-18}-alpine`, volume `pgdata` | không; mạng `backend` nội bộ, dashboard không chạm được | 768 MB |
+
+- Dashboard chỉ chấp nhận API qua `https`. Compose gắn tên `API_DOMAIN` làm alias của container `caddy` trong mạng Docker,
+  nên dashboard gọi `https://API_DOMAIN` đi nội bộ tới Caddy, vẫn với chứng chỉ thật.
+- Caddy ghi đè header `X-Pnticket-Client-Ip` bằng IP thật của người dùng; dashboard chuyển IP đó cho API kèm
+  `PNTICKET_LOGIN_PROXY_KEY` để giới hạn số lần đăng nhập theo từng người.
+- Log mỗi container tối đa 5 × 10 MB.
+
+### Yêu cầu
+
+- Ubuntu 24.04, ≥ 3 GB RAM, nên có ≥ 2 GB swap (build Next.js tốn RAM).
+- ufw mở 22, 80, 443. DNS bản ghi **A** của các tên cần phục vụ trỏ về IP VPS.
+- Docker Engine + plugin compose:
+
+  ```bash
+  curl -fsSL https://get.docker.com | sh
+  sudo usermod -aG docker $USER   # đăng xuất rồi đăng nhập lại
+  ```
+
+### Lấy mã nguồn
+
+Hai repo đặt cạnh nhau (compose build dashboard từ `DASHBOARD_DIR`, mặc định `../BusTicket-DashboardAdmin`):
 
 ```bash
-curl -fsSL https://get.docker.com | sh
-sudo usermod -aG docker $USER   # logout/login lại
+mkdir -p ~/pnticket && cd ~/pnticket
+git clone git@github.com:dinhxuanhieu97/BusTicket-App.git
+git clone git@github.com:dinhxuanhieu97/BusTicket-DashboardAdmin.git
+cd BusTicket-App
 ```
 
-### Deploy
+### Cấu hình `.env.production`
 
 ```bash
-git clone https://github.com/dinhxuanhieu97/phongnhungticket.git
-cd phongnhungticket
 cp .env.production.example .env.production
-nano .env.production   # điền giá trị thật
-
-# Mở Caddyfile, thay api.yourdomain.vn bằng api.dienmaykimbien.com.vn
-# Trỏ A record DNS về IP VPS trước
-
-docker compose -f docker-compose.prod.yml --env-file .env.production up -d --build
+chmod 600 .env.production
+nano .env.production
 ```
 
-Khởi tạo dữ liệu: `DATABASE_URL=... pnpm --filter api seed` và
-`DATABASE_URL=... ADMIN_PHONE=09... ADMIN_NAME="..." ADMIN_PASSWORD=... pnpm --filter api create-admin`.
+- `API_DOMAIN`, `DASHBOARD_DOMAIN`: tên chính (một tên mỗi biến) mà dashboard dùng.
+- `API_HOSTS`, `DASHBOARD_HOSTS`: mọi tên Caddy phục vụ, cách nhau bằng dấu phẩy. **Chỉ** liệt kê tên đã trỏ DNS
+  về VPS — tên còn trỏ Railway làm Caddy xin chứng chỉ thất bại lặp lại.
+- `BOOKING_TOKEN_SECRET`, `AUTH_TOKEN_SECRET`: chép đúng giá trị trên Railway (đổi thì link vé cũ hỏng, mọi người bị
+  đăng xuất và phải nhập lại mật khẩu email trong Dashboard).
+- `PNTICKET_LOGIN_PROXY_KEY`, `DB_PASSWORD`: sinh mới (`openssl rand -hex 32`, `openssl rand -hex 24`).
+- `POSTGRES_VERSION`: không thấp hơn phiên bản lớn của DB nguồn (Railway đang chạy 18, mặc định 18), vì `pg_restore` không nạp được dump của
+  bản mới hơn vào bản cũ hơn. Chỉ đổi được trước lần khởi động đầu tiên (sau đó phải dump/restore).
+- Staging: đặt `STAFF_ALERT_INTERVAL_MS=0` để dữ liệu chép từ production không gửi lại email báo nhà xe.
+
+### Khởi động
+
+```bash
+docker compose -f docker-compose.prod.yml --env-file .env.production up -d --build
+docker compose -f docker-compose.prod.yml --env-file .env.production ps     # api, dashboard, db: healthy
+docker compose -f docker-compose.prod.yml --env-file .env.production logs -f api caddy
+```
+
+Kiểm tra: `https://API_DOMAIN/api/v1/operators/PN/open-routes` trả JSON; `https://DASHBOARD_DOMAIN/login` hiện trang
+đăng nhập.
+
+Dữ liệu: nạp dump chép từ Railway bằng `deploy/restore.sh`. Ảnh API runtime chưa có `seed`/`create-admin` (các script này
+cần `ts-node`), nên chưa khởi tạo được một DB trống ngay trên VPS.
+
+### Cập nhật phiên bản
+
+```bash
+cd ~/pnticket/BusTicket-DashboardAdmin && git pull
+cd ~/pnticket/BusTicket-App && git pull
+docker compose -f docker-compose.prod.yml --env-file .env.production up -d --build
+docker image prune -f
+```
+
+API tự chạy migration còn thiếu khi khởi động.
+
+### Sao lưu và khôi phục
+
+- `deploy/backup.sh`: `pg_dump -Fc` vào `BACKUP_DIR` (mặc định `/var/backups/pnticket`, quyền 700), kiểm tra đọc được
+  rồi mới giữ, giữ `BACKUP_KEEP` bản mới nhất (mặc định 14). Cron hằng ngày:
+
+  ```bash
+  sudo mkdir -p /var/backups/pnticket && sudo chown $USER /var/backups/pnticket
+  crontab -e
+  # 30 2 * * * /home/deploy/pnticket/BusTicket-App/deploy/backup.sh >> /home/deploy/pnticket/backup.log 2>&1
+  ```
+
+  Bản sao lưu nằm cùng VPS không chống được mất VPS: chép thêm một bản ra ngoài (máy khác, lưu trữ đám mây).
+- `deploy/restore.sh <file.dump>`: **xóa toàn bộ** DB `pnticket` rồi nạp lại từ file (hỏi xác nhận, dừng api và dashboard
+  trong lúc nạp). Dùng cho cả dump lấy từ Railway (`--no-owner --no-acl`).
+
+### Chuyển tên miền thật sang VPS (cutover)
+
+1. Dừng API trên Railway, chép dữ liệu lần cuối (`deploy/restore.sh`).
+2. Đổi bản ghi A của `api` và `dashboard` về IP VPS.
+3. Sửa `.env.production`: `API_DOMAIN`/`DASHBOARD_DOMAIN` thành tên thật; thêm tên thật vào `API_HOSTS`/`DASHBOARD_HOSTS`;
+   bỏ `STAFF_ALERT_INTERVAL_MS=0` nếu đã đặt.
+4. `docker compose -f docker-compose.prod.yml --env-file .env.production up -d` rồi xem `logs caddy` tới khi có chứng chỉ
+   cho tên thật. Trong vài phút DNS chưa cập nhật, dashboard có thể báo lỗi gọi API.
