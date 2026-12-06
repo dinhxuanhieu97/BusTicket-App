@@ -291,7 +291,8 @@ nano .env.production
 - `PNTICKET_LOGIN_PROXY_KEY`, `DB_PASSWORD`: sinh mới (`openssl rand -hex 32`, `openssl rand -hex 24`).
 - `POSTGRES_VERSION`: không thấp hơn phiên bản lớn của DB nguồn (Railway đang chạy 18, mặc định 18), vì `pg_restore` không nạp được dump của
   bản mới hơn vào bản cũ hơn. Chỉ đổi được trước lần khởi động đầu tiên (sau đó phải dump/restore).
-- Staging: đặt `STAFF_ALERT_INTERVAL_MS=0` để dữ liệu chép từ production không gửi lại email báo nhà xe.
+- Production: tên thật là `API_DOMAIN`/`DASHBOARD_DOMAIN`; tên staging chỉ nằm trong `API_HOSTS`/`DASHBOARD_HOSTS` như tên phụ.
+- Stack thử có dữ liệu chép từ production: đặt `STAFF_ALERT_INTERVAL_MS=0` để không gửi lại email báo nhà xe. Không đặt trên production.
 
 ### Khởi động
 
