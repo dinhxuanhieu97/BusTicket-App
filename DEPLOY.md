@@ -1,17 +1,19 @@
 # Hướng dẫn triển khai PNTicket
 
-Hiện trạng production (05/12/2026; đang chuyển sang VPS, xem Phương án B):
+Hiện trạng production (06/12/2026): chạy trên **VPS AZDIGI** bằng Docker Compose — xem **Phương án B**.
+Railway (Phương án A) đã ngừng và project `mindful-respect` đã xóa ngày 06/12/2026; phần A chỉ giữ để tham khảo.
 
 | Thành phần | Ở đâu |
 |---|---|
-| API (NestJS) | Railway, project `mindful-respect`, service `PhongNhungTicket`, domain `https://api.dienmaykimbien.com.vn` |
-| Database | Railway, service `Postgres` (cùng project) |
+| API (NestJS) | VPS `pn-app-01` (`157.10.200.117`), container `api`, domain `https://api.dienmaykimbien.com.vn` |
+| Database | VPS, container `db` (PostgreSQL 18), volume `pgdata` |
+| Admin Dashboard | VPS, container `dashboard` (Next.js có BFF), repo `BusTicket-DashboardAdmin`, domain `https://dashboard.dienmaykimbien.com.vn` |
+| HTTPS | VPS, container `caddy` (Let's Encrypt), cũng phục vụ `api-staging.` / `dashboard-staging.` |
 | Mini App khách | Zalo Mini App "Đặt vé xe Hoài Ân", App ID `2835786331064843363` |
-| Admin Dashboard | Next.js (có BFF phía máy chủ), repo `BusTicket-DashboardAdmin`, chạy trên Railway, domain `https://dashboard.dienmaykimbien.com.vn` |
 
 ---
 
-## Phương án A — Railway (đang dùng)
+## Phương án A — Railway (đã ngừng 06/12/2026, chỉ để tham khảo)
 
 **Tại sao Railway?** Shared hosting không chạy được Node.js hay PostgreSQL.
 Railway deploy từ GitHub, tự cấp HTTPS, hỗ trợ custom domain — phí ~$5–10/tháng (gói Trial có $5 credit).
@@ -222,7 +224,8 @@ Trong [SePay](https://my.sepay.vn) → Tài khoản ngân hàng → Webhook:
 
 **@claude (`.github/workflows/claude.yml`)**: gõ `@claude` trong issue hoặc PR để hỏi hoặc giao việc. Chỉ người có quyền ghi vào repo mới kích hoạt được. Claude tạo nhánh `hieufeature_...` và mở PR, không push thẳng `main`.
 
-**CD**: Railway tự deploy khi `main` có commit mới. Bật **Settings → Deploy → Wait for CI** ở từng service (`PhongNhungTicket`, `BusTicket-DashboardAdmin`) để Railway chỉ deploy khi workflow CI xanh.
+**CD**: **chưa có tự deploy** kể từ khi bỏ Railway (06/12/2026). Merge vào `main` không còn tự lên production; deploy tay
+trên VPS theo Phương án B → *Cập nhật phiên bản*. Tự deploy qua GitHub Actions + SSH là việc tiếp theo.
 
 **Thiết lập một lần**:
 1. Cài GitHub App Claude cho hai repo: <https://github.com/apps/claude>, hoặc chạy `/install-github-app` trong Claude Code ở terminal.
@@ -230,7 +233,6 @@ Trong [SePay](https://my.sepay.vn) → Tài khoản ngân hàng → Webhook:
    - **Khuyến nghị — gói Claude Pro/Max, không tính phí thêm:** chạy `claude setup-token` trên máy, đăng nhập, rồi lưu token vào secret `CLAUDE_CODE_OAUTH_TOKEN`. Review tính vào hạn mức của gói (dùng chung với lúc bạn dùng Claude); file nhạy cảm review bằng Sonnet + effort cao thay vì Opus để tiết kiệm hạn mức. Token hết hạn thì chạy lại lệnh và cập nhật secret. Token này là bí mật: không dán vào chat, issue hay file.
    - **Dự phòng — API key Console (tính phí theo token):** secret `ANTHROPIC_API_KEY`; chỉ dùng khi không có `CLAUDE_CODE_OAUTH_TOKEN`. Nên đặt giới hạn chi tiêu tháng trong Console.
 3. Bảo vệ nhánh `main`: bắt buộc PR, bắt buộc các check `Typecheck, unit tests, build` và `Integration tests (PostgreSQL)` (backend) hoặc `Format, typecheck, unit tests, build` và `E2E (Playwright, fake API)` (dashboard) phải qua.
-4. Bật "Wait for CI" trên Railway như trên.
 
 ---
 
@@ -328,6 +330,21 @@ API tự chạy migration còn thiếu khi khởi động.
   ```
 
   Bản sao lưu nằm cùng VPS không chống được mất VPS: chép thêm một bản ra ngoài (máy khác, lưu trữ đám mây).
+- **Đang cài trên production (06/12/2026)**: cron của user `deploy` lúc 02:30 chạy `backup.sh` với
+  `BACKUP_DIR=/home/deploy/pnticket/backups` (không cần sudo), giữ 14 bản; xong thì `rclone copy` bản mới lên Google Drive
+  (`gdrive:pnticket-backups`, scope `drive.file` — rclone chỉ thấy file do nó tạo) và xóa bản trên Drive cũ hơn 60 ngày.
+  Log: `~/pnticket/backup.log` (mỗi lần có dòng `backup OK` và `offsite OK`). Xem: `crontab -l`, `rclone lsl gdrive:pnticket-backups`.
+  Token Google nằm trong `~/.config/rclone/rclone.conf` (quyền 600); hết hiệu lực thì chạy `rclone config reconnect gdrive:`.
+- **Khôi phục thử định kỳ** mà không đụng DB đang chạy: nạp bản mới nhất vào một database tạm rồi so số dòng:
+
+  ```bash
+  c() { docker compose -f docker-compose.prod.yml --env-file .env.production "$@"; }
+  f=$(ls -1t ~/pnticket/backups/*.dump | head -1)
+  c exec -T db psql -U pnticket -d postgres -c "CREATE DATABASE pnticket_restore_test"
+  c exec -T db pg_restore -U pnticket -d pnticket_restore_test --no-owner --no-acl --exit-on-error < "$f"
+  # so số dòng các bảng chính giữa pnticket và pnticket_restore_test, rồi:
+  c exec -T db psql -U pnticket -d postgres -c "DROP DATABASE pnticket_restore_test"
+  ```
 - `deploy/restore.sh <file.dump>`: **xóa toàn bộ** DB `pnticket` rồi nạp lại từ file (hỏi xác nhận, dừng api và dashboard
   trong lúc nạp). Dùng cho cả dump lấy từ Railway (`--no-owner --no-acl`).
 
