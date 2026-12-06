@@ -330,6 +330,21 @@ API tự chạy migration còn thiếu khi khởi động.
   ```
 
   Bản sao lưu nằm cùng VPS không chống được mất VPS: chép thêm một bản ra ngoài (máy khác, lưu trữ đám mây).
+- **Đang cài trên production (06/12/2026)**: cron của user `deploy` lúc 02:30 chạy `backup.sh` với
+  `BACKUP_DIR=/home/deploy/pnticket/backups` (không cần sudo), giữ 14 bản; xong thì `rclone copy` bản mới lên Google Drive
+  (`gdrive:pnticket-backups`, scope `drive.file` — rclone chỉ thấy file do nó tạo) và xóa bản trên Drive cũ hơn 60 ngày.
+  Log: `~/pnticket/backup.log` (mỗi lần có dòng `backup OK` và `offsite OK`). Xem: `crontab -l`, `rclone lsl gdrive:pnticket-backups`.
+  Token Google nằm trong `~/.config/rclone/rclone.conf` (quyền 600); hết hiệu lực thì chạy `rclone config reconnect gdrive:`.
+- **Khôi phục thử định kỳ** mà không đụng DB đang chạy: nạp bản mới nhất vào một database tạm rồi so số dòng:
+
+  ```bash
+  c() { docker compose -f docker-compose.prod.yml --env-file .env.production "$@"; }
+  f=$(ls -1t ~/pnticket/backups/*.dump | head -1)
+  c exec -T db psql -U pnticket -d postgres -c "CREATE DATABASE pnticket_restore_test"
+  c exec -T db pg_restore -U pnticket -d pnticket_restore_test --no-owner --no-acl --exit-on-error < "$f"
+  # so số dòng các bảng chính giữa pnticket và pnticket_restore_test, rồi:
+  c exec -T db psql -U pnticket -d postgres -c "DROP DATABASE pnticket_restore_test"
+  ```
 - `deploy/restore.sh <file.dump>`: **xóa toàn bộ** DB `pnticket` rồi nạp lại từ file (hỏi xác nhận, dừng api và dashboard
   trong lúc nạp). Dùng cho cả dump lấy từ Railway (`--no-owner --no-acl`).
 
